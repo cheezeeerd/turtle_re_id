@@ -1,5 +1,6 @@
 import os
 import pickle
+import tempfile
 from typing import Any
 
 
@@ -16,8 +17,12 @@ class SimilarityCache:
 
     def save(self, key_parts: list[Any], data: dict[str, Any]) -> None:
         os.makedirs(self.root, exist_ok=True)
-        with open(self.path(key_parts), "wb") as file:
-            pickle.dump(data, file)
+        # A file at the final path makes the next run skip this job.
+        with tempfile.TemporaryDirectory(dir=self.root) as tmpdir:
+            temporary = os.path.join(tmpdir, "result")
+            with open(temporary, "wb") as file:
+                pickle.dump(data, file)
+            os.replace(temporary, self.path(key_parts))
 
     def load(self, key_parts: list[Any]) -> dict[str, Any]:
         with open(self.path(key_parts), "rb") as file:

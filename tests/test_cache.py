@@ -1,3 +1,4 @@
+import pickle
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,17 @@ class TestExistsSaveLoad:
         cache.save(["k3"], {"v": 1})
         cache.save(["k3"], {"v": 2})
         assert cache.load(["k3"]) == {"v": 2}
+
+    def test_failed_save_is_not_a_cache_hit(self, cache: SimilarityCache) -> None:
+        with pytest.raises((AttributeError, pickle.PicklingError)):
+            cache.save(["new"], {"query": lambda: None})
+        assert not cache.exists(["new"])
+
+    def test_failed_overwrite_keeps_previous_result(self, cache: SimilarityCache) -> None:
+        cache.save(["saved"], {"similarity": [[1.0]]})
+        with pytest.raises((AttributeError, pickle.PicklingError)):
+            cache.save(["saved"], {"query": lambda: None})
+        assert cache.load(["saved"]) == {"similarity": [[1.0]]}
 
     def test_different_key_parts_map_to_different_files(self, cache: SimilarityCache) -> None:
         cache.save(["a", 1], {"v": "first"})
