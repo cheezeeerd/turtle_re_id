@@ -52,6 +52,8 @@ class EncounterPredictions:
         similarity_by_encounter, query_iloc_by_encounter = [], []
         for row_idx in encounter_groups.values():
             sub = similarity[row_idx]
+            if np.issubdtype(sub.dtype, np.floating):
+                sub[~np.isfinite(sub)] = -np.inf
             argmax = sub.argmax(axis=0)
             similarity_by_encounter.append(sub[argmax, np.arange(sub.shape[1])])
             query_iloc_by_encounter.append(row_idx[argmax])
@@ -84,18 +86,19 @@ class EncounterPredictions:
             raise ValueError("tag must be str or dict")
 
     def compute_matches(self, k: int, identities: dict[str, str]) -> int:
+        # A masked pair can still be returned by TopkClassifier when fewer than k identities were scored.
         if k == 1:
-            return np.sum([identities[encounter] == pred[0] for encounter, pred in self.predictions.items()])
-        else:
-            return np.sum([np.isin(identities[encounter], pred[:k]) for encounter, pred in self.predictions.items()])
+            return np.sum([np.isfinite(self.scores[encounter][0]) and identities[encounter] == pred[0] for encounter, pred in self.predictions.items()])
+        return np.sum([identities[encounter] in pred[:k][np.isfinite(self.scores[encounter][:k])] for encounter, pred in self.predictions.items()])
 
     def compute_matches_by_part(self, k: int, identities: dict[str, str]) -> list[tuple]:
         if k == 1:
             results = []
             for encounter, pred in self.predictions.items():
-                success = identities[encounter] == pred[0]
                 score = self.scores[encounter][0]
-                matching_part = self.matching_parts[encounter][0]
+                valid = np.isfinite(score)
+                success = valid and identities[encounter] == pred[0]
+                matching_part = self.matching_parts[encounter][0] if valid else ""
                 results.append((success, score, matching_part))
         else:
             raise NotImplementedError("Not yet implemented")
@@ -111,10 +114,13 @@ class EncounterPredictions:
                 "similarity_score": [self.scores[encounter][0] for encounter in encounters],
             }
         )
+        valid = np.isfinite(results["similarity_score"])
+        results["prediction"] = results["prediction"].where(valid, "")
+        results["matching_part"] = results["matching_part"].where(valid, "")
         if true_identities is not None:
             results.insert(1, "true_identity", [true_identities[encounter] for encounter in encounters])
             results["in_database"] = results["true_identity"].isin(set(self.database.metadata["identity"]))
-            results["correct"] = results["true_identity"] == results["prediction"]
+            results["correct"] = valid & (results["true_identity"] == results["prediction"])
         return results
 
     def extract_highest_predictions(
@@ -153,8 +159,9 @@ class EncounterPredictions:
         )
 
         # Normalize similarity per (matching_part, matcher) (matching the old gather_df convention).
-        # Sorting/filtering/capping below all use this normalized value, exactly as the old code did.
-        results["similarity"] = results.groupby(["matching_part", "matcher"])["similarity_orig"].transform(lambda s: s / s.max())
+        # A negative divisor would reverse the ranking and turn masked scores into +inf.
+        maxima = results.groupby(["matching_part", "matcher"])["similarity_orig"].transform("max")
+        results["similarity"] = results["similarity_orig"] / maxima.where(maxima > 0, 1)
 
         results = results[results["similarity"] > min_similarity]
         results = results.sort_values([sort_by, "encounter1", "identity2"], ascending=[False, True, True], kind="stable").reset_index(drop=True)
