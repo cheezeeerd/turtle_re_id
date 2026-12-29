@@ -16,7 +16,7 @@ All computed results are stored, so the next run processes only new photos.
 
 | File or folder | Content | Notes |
 |----------------|---------|-------|
-| `segmentation.csv` (next to the photos) | Detected body parts | The detection runs only for photos which are not in this file. Photos with no detection are stored too, so they are not processed again. |
+| `segmentation.csv` (next to the photos) | Detected body parts | Photos with no detection are stored too, so they are not processed again. If detection fails for a photo, the next run retries it. |
 | `root_cache` | Features and keypoint matches | Use a different `root_cache` for every project. Changing `img_load` creates a new cache. |
 | `verification_data.csv` | Pairs for verification | Created again in every run. |
 

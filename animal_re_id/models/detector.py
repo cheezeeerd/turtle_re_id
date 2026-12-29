@@ -26,17 +26,15 @@ def run_detection_cached(dataset: WildlifeDataset, model: YOLO, file_name: str) 
     else:
         segmentation = pd.DataFrame({"image_id": pd.Series(dtype=image_ids.dtype)})
 
-    # Run detection only on images without previous detections
+    # Store successful empty predictions, but retry failed images on the next run.
     mask = ~image_ids.isin(segmentation["image_id"])
-    if mask.any():
+    if segmentation.empty:
+        segmentation = run_detection(dataset, model, include_empty=True)
+    elif mask.any():
         dataset_new = dataset.get_subset(mask)
-        segmentation_new = run_detection(dataset_new, model)
-
-        # Store images without detections as rows with nans so that they are not processed again
-        image_ids_new = dataset_new.metadata["image_id"]
-        image_ids_empty = image_ids_new[~image_ids_new.isin(segmentation_new["image_id"])]
-        segmentation_empty = pd.DataFrame({"image_id": image_ids_empty})
-        segmentation = pd.concat([segmentation, segmentation_new, segmentation_empty], ignore_index=True)
+        segmentation_new = run_detection(dataset_new, model, include_empty=True)
+        if not segmentation_new.empty:
+            segmentation = pd.concat([segmentation, segmentation_new], ignore_index=True)
 
     # Sort detections by the order of images in the dataset
     position = dict(zip(image_ids, range(len(image_ids))))
