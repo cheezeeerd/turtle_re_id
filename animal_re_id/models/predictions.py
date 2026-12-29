@@ -163,7 +163,8 @@ class EncounterPredictions:
         maxima = results.groupby(["matching_part", "matcher"])["similarity_orig"].transform("max")
         results["similarity"] = results["similarity_orig"] / maxima.where(maxima > 0, 1)
 
-        results = results[results["similarity"] > min_similarity]
+        # Recover integer identity columns once the blank padding has been filtered out.
+        results = results[results["similarity"] > min_similarity].infer_objects()
         results = results.sort_values([sort_by, "encounter1", "identity2"], ascending=[False, True, True], kind="stable").reset_index(drop=True)
 
         results["identity1"] = self.query.metadata["identity"].to_numpy()[results["query_iloc"]]
@@ -172,21 +173,17 @@ class EncounterPredictions:
         results["image_id2"] = self.database.metadata["image_id"].to_numpy()[results["database_iloc"]]
 
         # Keep only one match between unique images (the two directions of a pair now collide)
-        image_id_min = results[["image_id1", "image_id2"]].min(axis=1)
-        image_id_max = results[["image_id1", "image_id2"]].max(axis=1)
-        results["key"] = image_id_min + "_" + image_id_max
-        results = results.drop_duplicates(subset=["key", "matching_part"]).reset_index(drop=True)
+        results["image_lo"], results["image_hi"] = _pair_codes(results[["image_id1", "image_id2"]])
+        results = results.drop_duplicates(subset=["image_lo", "image_hi", "matching_part"]).reset_index(drop=True)
 
         # Keep only at most max_per_identity matches per a pair of identities (unordered)
         if max_per_identity is not None:
-            identity_pair = results[["identity1", "identity2"]]
-            identity_lo, identity_hi = identity_pair.min(axis=1), identity_pair.max(axis=1)
-            idx_remove = []
-            for (lo, hi), group in results.groupby([identity_lo, identity_hi], sort=False):
-                if unlimited_unknown and "unknown" in (lo, hi):
-                    continue
-                idx_remove.extend(group.index[max_per_identity:])
-            results = results.drop(index=idx_remove)
+            pairs = results[["identity1", "identity2"]]
+            if unlimited_unknown:
+                pairs = pairs[~pairs.eq("unknown").any(axis=1)]
+            lo, hi = _pair_codes(pairs)
+            kept = pairs.groupby([lo, hi], sort=False).head(max_per_identity)
+            results = results.drop(index=pairs.index.difference(kept.index))
 
         # Keep only at most max_per_encounter matches per query encounter
         if max_per_encounter is not None:
@@ -217,10 +214,23 @@ class EncounterPredictions:
         return results[columns].reset_index(drop=True)
 
 
+def _pair_codes(pairs: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    # Use the same codes for both columns. IDs can contain underscores, and an
+    # unknown query can be paired with an integer database identity.
+    codes, _ = pd.factorize(pairs.to_numpy(dtype=object).ravel())
+    a, b = codes.reshape(-1, 2).T
+    return np.minimum(a, b), np.maximum(a, b)
+
+
+def _padding(n: int, fill_value: float | int | str) -> np.ndarray:
+    # Blank slots must coexist with integer identities without converting them to strings.
+    return np.full(n, fill_value, dtype=object if isinstance(fill_value, str) else None)
+
+
 def array_extend(x: np.ndarray, n: int, fill_value: float | int | str) -> np.ndarray:
     n_missing = n - len(x)
     if n_missing > 0:
-        return np.concatenate((x, np.full(n_missing, fill_value)))
+        return np.concatenate((x, _padding(n_missing, fill_value)))
     return x
 
 
@@ -281,14 +291,18 @@ def merge_data(data: list[EncounterPredictions]) -> EncounterPredictions:
     fields = [scores, predictions, matching_parts, matchers, database_iloc, query_iloc]
     merged = [{} for _ in fields]
     for encounter in encounters:
-        arrays = [np.concatenate([source.get(encounter, np.full(k_max, fill_value)) for source in field]) for field, fill_value in zip(fields, DEF_VALUES)]
+        arrays = [np.concatenate([source[encounter] if encounter in source else _padding(k_max, fill_value) for source in field]) for field, fill_value in zip(fields, DEF_VALUES)]
 
         # Sort the values starting with highest scores
         idx = np.argsort(arrays[0])[::-1]
         arrays = [a[idx] for a in arrays]
 
         # Keep only unique predictions
-        _, idx = np.unique(arrays[1], return_index=True)
+        labels = arrays[1]
+        if labels.dtype == object:
+            # Sort mixed integer labels and blank slots before finding their first occurrences.
+            labels, _ = pd.factorize(labels, sort=True)
+        _, idx = np.unique(labels, return_index=True)
         arrays = [a[idx] for a in arrays]
 
         # Sort again by score, since np.unique reorders by value rather than by score
