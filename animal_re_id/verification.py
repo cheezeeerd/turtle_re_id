@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 import networkx as nx
 import numpy as np
 import pandas as pd
@@ -9,53 +11,67 @@ PREDICTION_NEW = "new"
 PREDICTION_UNKNOWN = None
 
 
-def generate_answers(verification: pd.DataFrame, true_identities: dict) -> pd.DataFrame:
+def _with_answers(verification: pd.DataFrame, decisions: list[str]) -> pd.DataFrame:
     answers = verification.copy()
     answers["time"] = 0.0
-    answers["answer"] = ""
-    for encounter, answers_encounter in answers.groupby("encounter1"):
-        identity = true_identities[encounter]
-        index = answers_encounter.index
-        correct = np.where(answers_encounter["identity2"] == identity)[0]
-        if len(correct) > 0:
-            i = correct[0]
-            answers.loc[index[:i], "answer"] = ANSWER_DIFFERENT
-            answers.loc[index[i], "answer"] = ANSWER_SAME
-        else:
-            answers.loc[index, "answer"] = ANSWER_DIFFERENT
+    answers["answer"] = pd.Series(decisions, index=answers.index, dtype=str)
     return answers
+
+
+def generate_answers(verification: pd.DataFrame, true_identities: dict) -> pd.DataFrame:
+    decisions = [""] * len(verification)
+    identified = set()
+    rejected = defaultdict(set)
+    for i, (encounter, candidate) in enumerate(zip(verification["encounter1"], verification["identity2"])):
+        if pd.isna(encounter) or encounter in identified:
+            continue
+        identity = true_identities[encounter]
+        if pd.notna(candidate) and candidate == identity:
+            decisions[i] = ANSWER_SAME
+            identified.add(encounter)
+            continue
+
+        # Image Comparator skips rejected identities, keeping unknown encounters distinct.
+        if pd.notna(candidate) and candidate != "unknown":
+            key = ("identity", candidate)
+        elif "encounter2" in verification and pd.notna(verification["encounter2"].iat[i]):
+            key = ("encounter", verification["encounter2"].iat[i])
+        else:
+            key = ("row", i)
+        if key not in rejected[encounter]:
+            decisions[i] = ANSWER_DIFFERENT
+            rejected[encounter].add(key)
+    return _with_answers(verification, decisions)
 
 
 def generate_answers_discovery(verification: pd.DataFrame, true_identities: dict) -> pd.DataFrame:
-    answers = verification.copy()
-    answers["time"] = 0.0
-    answers["answer"] = ""
-    pairs_different = []
-    for i, row in answers.iterrows():
-        encounter1 = row["encounter1"]
-        encounter2 = row["encounter2"]
-
-        # Groups of encounters already answered as same
-        groups = answers_to_groups(answers)
-        group1 = groups.loc[groups["encounters"].map(lambda e: encounter1 in e), "encounters"].iloc[0]
-        group2 = groups.loc[groups["encounters"].map(lambda e: encounter2 in e), "encounters"].iloc[0]
-
-        # Skip if the answer is already known
-        if encounter2 in group1:
-            continue
-        is_known_different = False
-        for a, b in pairs_different:
-            if (a in group1 and b in group2) or (a in group2 and b in group1):
-                is_known_different = True
-        if is_known_different:
+    if verification["encounter1"].hasnans or verification["encounter2"].hasnans:
+        raise ValueError("Discovery requires both encounters for every pair.")
+    decisions = [""] * len(verification)
+    groups = nx.utils.UnionFind()
+    different = defaultdict(set)
+    for i, (encounter1, encounter2) in enumerate(zip(verification["encounter1"], verification["encounter2"])):
+        a, b = groups[encounter1], groups[encounter2]
+        if a == b or b in different[a]:
             continue
 
-        if true_identities[encounter1] == true_identities[encounter2]:
-            answers.loc[i, "answer"] = ANSWER_SAME
-        else:
-            answers.loc[i, "answer"] = ANSWER_DIFFERENT
-            pairs_different.append((encounter1, encounter2))
-    return answers
+        if true_identities[encounter1] != true_identities[encounter2]:
+            decisions[i] = ANSWER_DIFFERENT
+            different[a].add(b)
+            different[b].add(a)
+            continue
+
+        # Transfer the known differences to the representative of the merged group.
+        decisions[i] = ANSWER_SAME
+        groups.union(a, b)
+        if groups[a] == b:
+            a, b = b, a
+        for other in different.pop(b, set()):
+            different[other].remove(b)
+            different[other].add(a)
+            different[a].add(other)
+
+    return _with_answers(verification, decisions)
 
 
 def generate_answers_errors(verification: pd.DataFrame, true_identities: dict) -> pd.DataFrame:
@@ -133,6 +149,6 @@ def answers_to_groups(answers: pd.DataFrame, encounters: list | None = None, col
     rows = []
     for encounters_group in nx.connected_components(graph):
         rows.append({"encounters": sorted(encounters_group)})
-    groups = pd.DataFrame(rows)
+    groups = pd.DataFrame(rows, columns=["encounters"])
     groups = groups.sort_values("encounters", key=lambda s: s.str[0], ignore_index=True)
     return groups

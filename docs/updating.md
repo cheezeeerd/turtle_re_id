@@ -27,6 +27,8 @@ After the verification, copy `answers.csv` from the Image Comparator folder next
     errors = answers_to_errors(answers, query_dataset.wildlife_dataset.metadata)
     ```
 
+When the examples simulate identification or discovery, they go through the pairs in the order shown. As in Image Comparator, a pair stays blank if earlier answers already decide it.
+
 ## Results
 
 === "Identification"
