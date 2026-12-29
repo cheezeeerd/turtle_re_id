@@ -340,7 +340,7 @@ class TurtlewatchEgypt_Combined(MatchingDataset):
         subset_kwargs = dict(subset_kwargs or {})
 
         load_label = dataset_kwargs.pop("load_label", True)
-        score_min = subset_kwargs.pop("score_min", SCORE_MIN)
+        score_min = subset_kwargs.get("score_min", SCORE_MIN)
 
         matching_dataset1 = TurtlewatchEgypt_New(
             root_master,

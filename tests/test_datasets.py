@@ -254,6 +254,20 @@ class TestCombineDatasetsTwe:
 
 
 class TestWrapperClassesWiring:
+    @pytest.mark.parametrize("score_min, expected", [(0.1, [0.1, 0.5, 0.9]), (0.9, [0.9])])
+    def test_combined_score_min_applies_to_both_sources(self, monkeypatch: pytest.MonkeyPatch, score_min: float, expected: list[float]) -> None:
+        def load(*args: Any, df: pd.DataFrame | None = None, **kwargs: Any) -> WildlifeDataset:
+            if df is None:
+                df = pd.DataFrame({"path": ["2020/a.jpg", "2020/b.jpg", "2020/c.jpg"], "identity": "x", "label": "head", "encounter_id": "e1", "score": [0.1, 0.5, 0.9]})
+            return make_wd(df)
+
+        monkeypatch.setattr(datasets_module, "combine_datasets_twe", load)
+        monkeypatch.setattr(datasets_module.wd_datasets, "TurtlewatchEgypt_Master", load)
+        subset_kwargs = {"score_min": score_min, "min_per_encounter": 3}
+        combined = TurtlewatchEgypt_Combined("new", ["2020"], "heads", "front", "hind", "ids.csv", subset_kwargs=subset_kwargs)
+        heads = combined.for_matching_part("heads").wildlife_dataset.metadata
+        assert sorted(heads["score"]) == sorted(expected * 2)
+
     def test_turtles_of_smsrc_loads_segmented_dataset_and_selects_detections(self, monkeypatch: pytest.MonkeyPatch) -> None:
         df = pd.DataFrame(
             {
