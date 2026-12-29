@@ -123,6 +123,7 @@ class TestSimilarityGrid:
 
         run_specs, pipeline_specs, ignore_policies, splitters = self._make_run_specs(n_specs, n_policies, n_splitters, matching_part)
         cache = MagicMock(name="cache")
+        cache.exists.return_value = False
 
         grid = SimilarityGrid(
             matching_dataset=matching_dataset,
@@ -155,6 +156,28 @@ class TestSimilarityGrid:
         )
         with pytest.raises(ValueError):
             grid.run()
+
+    def test_cached_grid_skips_model_and_split_setup(self) -> None:
+        grid, _, pipeline_specs, _, splitters = self._make_grid()
+        grid.cache.exists.return_value = True
+        grid.run()
+        for spec in pipeline_specs:
+            spec.build.assert_not_called()
+        for splitter in splitters:
+            splitter.get_split.assert_not_called()
+        grid.cache.save.assert_not_called()
+
+    def test_only_build_for_the_missing_result(self) -> None:
+        grid, run_specs, pipeline_specs, _, splitters = self._make_grid()
+        missing = run_specs[-1].key_parts()
+        grid.cache.exists.side_effect = lambda key: key != missing
+        grid.run()
+        pipeline_specs[0].build.assert_not_called()
+        pipeline_specs[1].build.assert_called_once_with("cpu", "prefix")
+        splitters[0].get_split.assert_not_called()
+        splitters[1].get_split.assert_called_once_with("metadata")
+        grid.cache.save.assert_called_once()
+        assert grid.cache.save.call_args.args[0] == missing
 
     def test_every_pipeline_spec_is_built_once_with_device_and_cache_prefix(self) -> None:
         grid, run_specs, pipeline_specs, ignore_policies, splitters = self._make_grid()

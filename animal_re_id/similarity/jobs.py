@@ -74,6 +74,10 @@ class SimilarityGrid:
         splits_by_splitter: dict[int, Split] = {}
 
         for run_spec in self.run_specs:
+            # Even building a pipeline can require downloading a model's image processor.
+            if self.cache.exists(run_spec.key_parts()):
+                continue
+
             pipeline_spec = run_spec.pipeline_spec
             # TODO: Potentially build and discard one by one, to save GPU memory
             if id(pipeline_spec) not in built_pipeline_specs:
